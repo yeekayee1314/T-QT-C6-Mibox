@@ -1,4 +1,4 @@
-name: Build T-QT-C6 Firmware
+name: Build Official T-QT-C6 Air Mouse
 
 on:
   push:
@@ -9,8 +9,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - name: Clone Official LILYGO T-QT-C6 Repo
+        run: |
+          git clone --depth 1 https://github.com/Xinyuan-LilyGO/T-QT-C6 official-repo
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -21,19 +22,24 @@ jobs:
         run: |
           pip install platformio esptool
 
-      - name: Build firmware
-        run: pio run
+      - name: Build Official Air_Mouse
+        working-directory: official-repo
+        run: |
+          sed -i 's|^[; ]*src_dir.*|src_dir = examples/Air_Mouse|g' platformio.ini
+          pio run
 
       - name: Merge binaries into single flashable file
+        working-directory: official-repo
         run: |
-          python -m esptool --chip esp32c6 merge_bin -o merged-firmware.bin --flash_mode dio --flash_size 4MB \
-            0x0 .pio/build/lilygo-t-qt-c6/bootloader.bin \
-            0x8000 .pio/build/lilygo-t-qt-c6/partitions.bin \
-            0x10000 .pio/build/lilygo-t-qt-c6/firmware.bin
+          BUILD_DIR=$(find . -type d -path "*/.pio/build/*" | head -n 1)
+          echo "Found build dir: $BUILD_DIR"
+          python -m esptool --chip esp32c6 merge_bin -o ../merged-official-airmouse.bin --flash_mode dio --flash_size 4MB \
+            0x0 "$BUILD_DIR/bootloader.bin" \
+            0x8000 "$BUILD_DIR/partitions.bin" \
+            0x10000 "$BUILD_DIR/firmware.bin"
 
       - name: Upload merged firmware
         uses: actions/upload-artifact@v4
         with:
-          name: T-QT-C6-MiBox-Firmware
-          path: merged-firmware.bin
-          
+          name: Official-TQT-C6-AirMouse
+          path: merged-official-airmouse.bin
