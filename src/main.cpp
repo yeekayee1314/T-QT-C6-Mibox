@@ -8,7 +8,6 @@
 #include "HIDTypes.h"
 #include "TouchDrvCSTXXX.hpp"
 #include "SensorQMI8658.hpp"
-#include "SensorLSM6DSL.hpp"
 #include <Arduino_GFX_Library.h>
 
 // 觸控、IMU 與電源腳位
@@ -31,9 +30,7 @@ Arduino_GFX *gfx = new Arduino_GC9107(bus, TFT_RST, 0, true);
 
 TouchDrvCSTXXX touch;
 SensorQMI8658 qmi;
-SensorLSM6DSL lsm;
 bool hasQMI = false;
-bool hasLSM = false;
 
 BLEHIDDevice* hid;
 BLECharacteristic* inputKeyboard;
@@ -51,7 +48,6 @@ const unsigned long SCREEN_TIMEOUT = 10000;
 
 // 複合 HID 描述符：Report ID 1 = 鍵盤, Report ID 2 = 滑鼠 (含滾輪 Wheel)
 const uint8_t hidReportDescriptor[] = {
-    // Report ID 1: 鍵盤
     0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x01,
     0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01,
     0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
@@ -59,7 +55,6 @@ const uint8_t hidReportDescriptor[] = {
     0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x25, 0x65,
     0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00,
     0xC0,
-    // Report ID 2: 滑鼠 (按鍵 + X/Y 移動 + 垂直滾輪 Wheel)
     0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x02,
     0x09, 0x01, 0xA1, 0x00,
     0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01,
@@ -174,14 +169,11 @@ void setup() {
         touch.disableAutoSleep();
     }
 
+    // 初始化 H714-01 內置 6 軸 IMU (QMI8658)
     if (qmi.begin(Wire, QMI8658_L_SLAVE_ADDRESS, I2C_SDA, I2C_SCL)) {
         qmi.configGyroscope(SensorQMI8658::GYR_RANGE_512DPS, SensorQMI8658::GYR_ODR_112_1Hz);
         qmi.enableGyroscope();
         hasQMI = true;
-    } else if (lsm.begin(Wire, LSM6DSL_SLAVE_ADDRESS, I2C_SDA, I2C_SCL)) {
-        lsm.configGyroscope(SensorLSM6DSL::GYR_RANGE_500DPS, SensorLSM6DSL::GYR_ODR_104Hz);
-        lsm.enableGyroscope();
-        hasLSM = true;
     }
 
     BLEDevice::init("T-QT-C6 Remote");
@@ -236,15 +228,13 @@ void loop() {
         activeDirKey = 0;
     }
     else if (touched > 0 && isTouching) {
-        int16_t stepY = tx[0] - lastX; // 追蹤單次增量
-        stepY = ty[0] - lastY;
+        int16_t stepY = ty[0] - lastY;
         lastX = tx[0];
         lastY = ty[0];
         int16_t diffX = lastX - startX;
         int16_t diffY = lastY - startY;
 
         if (!pointerMode) {
-            // === 模式 A：方向鍵模式 ===
             if (!actionTriggered && (abs(diffX) > SWIPE_THRESHOLD || abs(diffY) > SWIPE_THRESHOLD)) {
                 if (abs(diffX) > abs(diffY)) {
                     activeDirKey = (diffX > 0) ? 0x4F : 0x50;
@@ -268,8 +258,6 @@ void loop() {
                 }
             }
         } else {
-            // === 模式 B：指針飛鼠模式 (含上下滑動滾輪) ===
-            // 1. 偵測手指在螢幕上明顯上下滑動 -> 滾輪模式
             if (!isScrolling && abs(diffY) > 18 && abs(diffY) > abs(diffX) * 1.5) {
                 isScrolling = true;
                 actionTriggered = true;
@@ -278,23 +266,18 @@ void loop() {
 
             if (isScrolling) {
                 if (abs(stepY) >= 4) {
-                    // 向下掃動 (stepY > 0) 發送負值滾輪向下捲動，向上掃動發送正值
                     int8_t wheelStep = (stepY > 0) ? -2 : 2;
                     sendMouseReport(0, 0, 0, wheelStep);
                     lastActivityTime = now;
                 }
             }
-            // 2. 原地長按 0.45 秒 -> 返回鍵
             else if (!actionTriggered && (now - touchStartTime > 450) && abs(diffX) < 12 && abs(diffY) < 12) {
                 sendKey(0x29, "BACK", YELLOW);
                 actionTriggered = true;
             }
-            // 3. 按住螢幕移動手腕/手指 -> 陀螺儀控制滑鼠游標
             else if (now - touchStartTime > 80) {
                 IMUdata gyr;
-                bool gotData = hasQMI ? (qmi.getDataReady() && qmi.getGyroscope(gyr.x, gyr.y, gyr.z))
-                                      : (hasLSM && lsm.getGyroscope(gyr.x, gyr.y, gyr.z));
-                if (gotData) {
+                if (hasQMI && qmi.getDataReady() && qmi.getGyroscope(gyr.x, gyr.y, gyr.z)) {
                     float dx = -gyr.z * GYRO_SENSITIVITY;
                     float dy = -gyr.x * GYRO_SENSITIVITY;
                     if (abs(dx) > 1.2 || abs(dy) > 1.2) {
@@ -304,25 +287,25 @@ void loop() {
                     }
                 }
             }
-}
-}
-else if (touched == 0 && isTouching) {
-isTouching = false;
-if (!actionTriggered && (now - touchStartTime < 300)) {
-if (now - lastTapTime < 320) {
-pointerMode = !pointerMode;
-drawUI(pointerMode ? "AIR MOUSE" : "D-PAD", pointerMode ? ORANGE : CYAN);
-lastTapTime = 0;
-} else {
-if (pointerMode) {
-sendMouseClick();
-} else {
-sendKey(0x28, "OK", GREEN);
-}
-lastTapTime = now;
-}
-}
-}
-delay(8);
-}
+        }
+    }
+    else if (touched == 0 && isTouching) {
+        isTouching = false;
+        if (!actionTriggered && (now - touchStartTime < 300)) {
+            if (now - lastTapTime < 320) {
+                pointerMode = !pointerMode;
+                drawUI(pointerMode ? "AIR MOUSE" : "D-PAD", pointerMode ? ORANGE : CYAN);
+                lastTapTime = 0;
+            } else {
+                if (pointerMode) {
+                    sendMouseClick();
+                } else {
+                    sendKey(0x28, "OK", GREEN);
+                }
+                lastTapTime = now;
+            }
+        }
+    }
 
+    delay(8);
+}
