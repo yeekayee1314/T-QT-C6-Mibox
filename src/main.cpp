@@ -9,6 +9,15 @@
 #include "TouchDrvCSTXXX.hpp"
 #include "SensorQMI8658.hpp"
 #include <Arduino_GFX_Library.h>
+// RGB565 顏色定義 (兼容新版 Arduino_GFX)
+#define BLACK   0x0000
+#define WHITE   0xFFFF
+#define RED     0xF800
+#define GREEN   0x07E0
+#define CYAN    0x07FF
+#define YELLOW  0xFFE0
+#define ORANGE  0xFD20
+
 
 // 觸控、IMU 與電源腳位
 #define I2C_SDA     21
