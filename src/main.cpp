@@ -9,7 +9,8 @@
 #include "TouchDrvCSTXXX.hpp"
 #include "SensorQMI8658.hpp"
 #include <Arduino_GFX_Library.h>
-// RGB565 顏色定義 (兼容新版 Arduino_GFX)
+
+// RGB565 顏色定義
 #define BLACK   0x0000
 #define WHITE   0xFFFF
 #define RED     0xF800
@@ -18,21 +19,24 @@
 #define YELLOW  0xFFE0
 #define ORANGE  0xFD20
 
-
-// 觸控、IMU 與電源腳位
+// 觸控 I2C 腳位 (Wire)
 #define I2C_SDA     21
 #define I2C_SCL     22
 #define TOUCH_INT   7
 #define TOUCH_RST   23
+
+// 背板 IMU I2C 腳位 (Wire1) 與電源控制
+#define IMU_SDA     5
+#define IMU_SCL     6
 #define PWR_EN      3
 
-// 0.85吋 128x128 螢幕腳位 (GC9107)
+// LILYGO T-QT-C6 官方螢幕 SPI 腳位 (GC9107)
 #define TFT_BL      2
-#define TFT_CS      10
-#define TFT_DC      19
+#define TFT_CS      14
+#define TFT_DC      15
 #define TFT_RST     20
-#define TFT_SCLK    14
-#define TFT_MOSI    15
+#define TFT_SCLK    19
+#define TFT_MOSI    18
 
 Arduino_DataBus *bus = new Arduino_ESP32SPI(TFT_DC, TFT_CS, TFT_SCLK, TFT_MOSI, GFX_NOT_DEFINED);
 Arduino_GFX *gfx = new Arduino_GC9107(bus, TFT_RST, 0, true);
@@ -47,15 +51,13 @@ BLECharacteristic* inputMouse;
 bool deviceConnected = false;
 bool lastConnState = false;
 
-// 模式切換：false = 方向鍵模式 (D-PAD), true = 指針飛鼠模式 (POINTER)
 bool pointerMode = false;
-const float GYRO_SENSITIVITY = 0.28;
+const float GYRO_SENSITIVITY = 0.35; // 調高少少指針靈敏度
 
 unsigned long lastActivityTime = 0;
 bool screenOn = true;
 const unsigned long SCREEN_TIMEOUT = 10000;
 
-// 複合 HID 描述符：Report ID 1 = 鍵盤, Report ID 2 = 滑鼠 (含滾輪 Wheel)
 const uint8_t hidReportDescriptor[] = {
     0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x01,
     0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01,
@@ -109,7 +111,7 @@ void drawUI(const char* actionText, uint16_t accentColor) {
     gfx->setTextColor(0x7BEF);
     gfx->setTextSize(1);
     gfx->setCursor(10, 108);
-    gfx->print("2xTap:Switch Mode");
+    gfx->print(hasQMI ? "2xTap:Switch Mode" : "IMU: Not Found");
 }
 
 class MyServerCallbacks : public BLEServerCallbacks {
@@ -167,23 +169,28 @@ void setup() {
     pinMode(TFT_BL, OUTPUT);
     digitalWrite(TFT_BL, HIGH);
 
-    gfx->begin();
-    gfx->fillScreen(BLACK);
-    drawUI("READY", CYAN);
-
+    // 1. 初始化觸控 I2C (Wire: 21/22)
     Wire.begin(I2C_SDA, I2C_SCL);
-
     touch.setPins(TOUCH_RST, TOUCH_INT);
     if (touch.begin(Wire, CST816_SLAVE_ADDRESS, I2C_SDA, I2C_SCL)) {
         touch.disableAutoSleep();
     }
 
-    // 初始化 H714-01 內置 6 軸 IMU (QMI8658)
-    if (qmi.begin(Wire, QMI8658_L_SLAVE_ADDRESS, I2C_SDA, I2C_SCL)) {
+    // 2. 初始化背板 IMU I2C (優先掃描 Wire1: 5/6，若無則掃描 Wire: 21/22)
+    Wire1.begin(IMU_SDA, IMU_SCL);
+    if (qmi.begin(Wire1, QMI8658_L_SLAVE_ADDRESS, IMU_SDA, IMU_SCL) ||
+        qmi.begin(Wire1, QMI8658_H_SLAVE_ADDRESS, IMU_SDA, IMU_SCL) ||
+        qmi.begin(Wire, QMI8658_L_SLAVE_ADDRESS, I2C_SDA, I2C_SCL) ||
+        qmi.begin(Wire, QMI8658_H_SLAVE_ADDRESS, I2C_SDA, I2C_SCL)) {
         qmi.configGyroscope(SensorQMI8658::GYR_RANGE_512DPS, SensorQMI8658::GYR_ODR_112_1Hz);
         qmi.enableGyroscope();
         hasQMI = true;
     }
+
+    // 3. 初始化彩色螢幕 (正確 SPI 腳位: MOSI 18, SCLK 19, CS 14, DC 15)
+    gfx->begin();
+    gfx->fillScreen(BLACK);
+    drawUI("READY", CYAN);
 
     BLEDevice::init("T-QT-C6 Remote");
     BLEServer* pServer = BLEDevice::createServer();
@@ -284,12 +291,12 @@ void loop() {
                 sendKey(0x29, "BACK", YELLOW);
                 actionTriggered = true;
             }
-            else if (now - touchStartTime > 80) {
+            else if (now - touchStartTime > 60) {
                 IMUdata gyr;
-                if (hasQMI && qmi.getDataReady() && qmi.getGyroscope(gyr.x, gyr.y, gyr.z)) {
+                if (hasQMI && qmi.getGyroscope(gyr.x, gyr.y, gyr.z)) {
                     float dx = -gyr.z * GYRO_SENSITIVITY;
                     float dy = -gyr.x * GYRO_SENSITIVITY;
-                    if (abs(dx) > 1.2 || abs(dy) > 1.2) {
+                    if (abs(dx) > 1.0 || abs(dy) > 1.0) {
                         sendMouseReport(0, (int8_t)dx, (int8_t)dy, 0);
                         actionTriggered = true;
                         lastActivityTime = now;
@@ -302,19 +309,18 @@ void loop() {
         isTouching = false;
         if (!actionTriggered && (now - touchStartTime < 300)) {
             if (now - lastTapTime < 320) {
-                pointerMode = !pointerMode;
-                drawUI(pointerMode ? "AIR MOUSE" : "D-PAD", pointerMode ? ORANGE : CYAN);
-                lastTapTime = 0;
-            } else {
-                if (pointerMode) {
-                    sendMouseClick();
-                } else {
-                    sendKey(0x28, "OK", GREEN);
-                }
-                lastTapTime = now;
-            }
-        }
-    }
-
-    delay(8);
+pointerMode = !pointerMode;
+drawUI(pointerMode ? "AIR MOUSE" : "D-PAD", pointerMode ? ORANGE : CYAN);
+lastTapTime = 0;
+} else {
+if (pointerMode) {
+sendMouseClick();
+} else {
+sendKey(0x28, "OK", GREEN);
+}
+lastTapTime = now;
+}
+}
+}
+delay(8);
 }
