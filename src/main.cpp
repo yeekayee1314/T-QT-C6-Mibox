@@ -1,6 +1,6 @@
 #include <Arduino.h>
 #include <Wire.h>
-#include <BleCombo.h>
+#include <BleKeyboard.h>
 #include "TouchDrvCSTXXX.hpp"
 
 #define I2C_SDA 21
@@ -8,6 +8,7 @@
 #define TOUCH_INT 20
 #define TOUCH_RST 19
 
+BleKeyboard bleKeyboard("T-QT-C6 MiBox", "LilyGO", 100);
 TouchDrvCSTXXX touch;
 
 bool isTouching = false;
@@ -26,12 +27,11 @@ void setup() {
     touch.setPins(TOUCH_RST, TOUCH_INT);
     touch.begin(Wire, CST816_SLAVE_ADDRESS, I2C_SDA, I2C_SCL);
 
-    Keyboard.begin();
-    Mouse.begin();
+    bleKeyboard.begin();
 }
 
 void loop() {
-    if (!Keyboard.isConnected()) {
+    if (!bleKeyboard.isConnected()) {
         delay(100);
         return;
     }
@@ -54,7 +54,7 @@ void loop() {
         // 長按約半秒 -> 返回鍵
         if (!actionTriggered && (now - touchStartTime > 550)) {
             if (abs(lastX - startX) < 15 && abs(lastY - startY) < 15) {
-                Keyboard.write(KEY_ESC);
+                bleKeyboard.write(KEY_ESC);
                 actionTriggered = true;
             }
         }
@@ -69,18 +69,18 @@ void loop() {
             // 上下左右滑動 -> 方向鍵
             if (abs(diffX) > SWIPE_THRESHOLD || abs(diffY) > SWIPE_THRESHOLD) {
                 if (abs(diffX) > abs(diffY)) {
-                    Keyboard.write(diffX > 0 ? KEY_RIGHT_ARROW : KEY_LEFT_ARROW);
+                    bleKeyboard.write(diffX > 0 ? KEY_RIGHT_ARROW : KEY_LEFT_ARROW);
                 } else {
-                    Keyboard.write(diffY > 0 ? KEY_DOWN_ARROW : KEY_UP_ARROW);
+                    bleKeyboard.write(diffY > 0 ? KEY_DOWN_ARROW : KEY_UP_ARROW);
                 }
             }
             // 短按點擊
             else if (duration < 300) {
                 if (now - lastTapTime < 350) {
-                    Keyboard.write(KEY_MEDIA_WWW_HOME); // 雙擊 -> 主頁
+                    bleKeyboard.write(KEY_MEDIA_WWW_HOME); // 雙擊 -> 主頁
                     lastTapTime = 0;
                 } else {
-                    Keyboard.write(KEY_RETURN);         // 單擊 -> 確定
+                    bleKeyboard.write(KEY_RETURN);         // 單擊 -> 確定
                     lastTapTime = now;
                 }
             }
