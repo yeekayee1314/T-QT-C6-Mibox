@@ -6,20 +6,21 @@
 #include "BLE2902.h"
 #include "BLEHIDDevice.h"
 #include "HIDTypes.h"
+#include "TouchDrvCSTXXX.hpp"
 
-// LILYGO T-QT-C6 官方腳位
+// H714-01 官方標準腳位定義
 #define I2C_SDA     21
 #define I2C_SCL     22
 #define TOUCH_INT   7
 #define TOUCH_RST   23
 #define TFT_BL      2
-#define CST816_ADDR 0x15
+#define PWR_EN      3   // 背板外設供電控制
 
+TouchDrvCSTXXX touch;
 BLEHIDDevice* hid;
 BLECharacteristic* inputKeyboard;
 bool deviceConnected = false;
 
-// 標準 HID 鍵盤描述符 (無 Report ID，Android TV 100% 兼容)
 const uint8_t hidReportDescriptor[] = {
     0x05, 0x01, 0x09, 0x06, 0xA1, 0x01,
     0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01,
@@ -31,7 +32,14 @@ const uint8_t hidReportDescriptor[] = {
 };
 
 class MyServerCallbacks : public BLEServerCallbacks {
-    void onConnect(BLEServer* pServer) { deviceConnected = true; }
+    void onConnect(BLEServer* pServer) {
+        deviceConnected = true;
+        // 連上藍牙時背光閃 2 下提示 (HIGH=亮, LOW=滅)
+        for (int i = 0; i < 2; i++) {
+            digitalWrite(TFT_BL, HIGH); delay(120);
+            digitalWrite(TFT_BL, LOW);  delay(120);
+        }
+    }
     void onDisconnect(BLEServer* pServer) {
         deviceConnected = false;
         pServer->getAdvertising()->start();
@@ -40,6 +48,7 @@ class MyServerCallbacks : public BLEServerCallbacks {
 
 void sendKey(uint8_t keycode) {
     if (!deviceConnected) return;
+    digitalWrite(TFT_BL, HIGH); // 每次操作閃一下背光
     uint8_t report[8] = {0, 0, keycode, 0, 0, 0, 0, 0};
     inputKeyboard->setValue(report, sizeof(report));
     inputKeyboard->notify();
@@ -47,26 +56,7 @@ void sendKey(uint8_t keycode) {
     uint8_t empty[8] = {0};
     inputKeyboard->setValue(empty, sizeof(empty));
     inputKeyboard->notify();
-}
-
-// 強制輪詢讀取 CST816T (不依賴開機檢測，只要手指摸上去晶片就會自動醒來)
-bool readTouch(int16_t &x, int16_t &y) {
-    Wire.beginTransmission(CST816_ADDR);
-    Wire.write(0x02);
-    if (Wire.endTransmission(false) != 0) return false;
-
-    if (Wire.requestFrom((uint8_t)CST816_ADDR, (uint8_t)5) < 5) return false;
-
-    uint8_t fingers = Wire.read();
-    uint8_t xh = Wire.read();
-    uint8_t xl = Wire.read();
-    uint8_t yh = Wire.read();
-    uint8_t yl = Wire.read();
-
-    if ((fingers & 0x0F) == 0) return false;
-    x = ((xh & 0x0F) << 8) | xl;
-    y = ((yh & 0x0F) << 8) | yl;
-    return true;
+    digitalWrite(TFT_BL, LOW);
 }
 
 bool isTouching = false;
@@ -78,26 +68,26 @@ const int SWIPE_THRESHOLD = 18;
 void setup() {
     Serial.begin(115200);
 
-    // 關閉背光省電 (嘗試設為 HIGH 熄滅反相背光)
+    // 開啟背板供電及背光腳位
+    pinMode(PWR_EN, OUTPUT);
+    digitalWrite(PWR_EN, HIGH);
     pinMode(TFT_BL, OUTPUT);
-    digitalWrite(TFT_BL, HIGH);
-
-    // 喚醒 CST816T 觸控晶片
-    pinMode(TOUCH_INT, INPUT_PULLUP);
-    pinMode(TOUCH_RST, OUTPUT);
-    digitalWrite(TOUCH_RST, LOW);
-    delay(20);
-    digitalWrite(TOUCH_RST, HIGH);
-    delay(100);
+    digitalWrite(TFT_BL, HIGH); // 開機亮起背光 0.4 秒確認供電正常
+    delay(400);
+    digitalWrite(TFT_BL, LOW);
 
     Wire.begin(I2C_SDA, I2C_SCL);
-    Wire.setClock(100000); // 使用標準 100kHz I2C 確保穩定通訊
 
-    // 關閉 CST816T 自動休眠 (寫入 0xFE 暫存器 = 1)，讓它隨時保持清醒回應！
-    Wire.beginTransmission(CST816_ADDR);
-    Wire.write(0xFE);
-    Wire.write(0x01);
-    Wire.endTransmission();
+    // 使用官方 SensorLib 庫初始化 CST816T 觸控
+    touch.setPins(TOUCH_RST, TOUCH_INT);
+    if (touch.begin(Wire, CST816_SLAVE_ADDRESS, I2C_SDA, I2C_SCL)) {
+        touch.disableAutoSleep(); // 關閉觸控自動休眠
+        // 觸控初始化成功 -> 背光快閃 3 下確認！
+        for (int i = 0; i < 3; i++) {
+            digitalWrite(TFT_BL, HIGH); delay(80);
+            digitalWrite(TFT_BL, LOW);  delay(80);
+        }
+    }
 
     BLEDevice::init("T-QT-C6 Remote");
     BLEServer* pServer = BLEDevice::createServer();
@@ -129,27 +119,26 @@ void loop() {
         return;
     }
 
-    int16_t tx = 0, ty = 0;
-    bool touched = readTouch(tx, ty);
+    int16_t tx[2], ty[2];
+    uint8_t touched = touch.getPoint(tx, ty, 2);
     unsigned long now = millis();
 
-    if (touched && !isTouching) {
+    if (touched > 0 && !isTouching) {
         isTouching = true;
-        startX = lastX = tx;
-        startY = lastY = ty;
+        startX = lastX = tx[0];
+        startY = lastY = ty[0];
         touchStartTime = now;
         actionTriggered = false;
-    } else if (touched && isTouching) {
-        lastX = tx;
-        lastY = ty;
-        // 長按約半秒 -> 返回鍵 (ESC)
+    } else if (touched > 0 && isTouching) {
+        lastX = tx[0];
+        lastY = ty[0];
         if (!actionTriggered && (now - touchStartTime > 500)) {
             if (abs(lastX - startX) < 15 && abs(lastY - startY) < 15) {
-                sendKey(0x29); // KEY_ESC
+                sendKey(0x29); // 長按 -> 返回鍵 (ESC)
                 actionTriggered = true;
             }
         }
-    } else if (!touched && isTouching) {
+    } else if (touched == 0 && isTouching) {
         isTouching = false;
         int16_t diffX = lastX - startX;
         int16_t diffY = lastY - startY;
